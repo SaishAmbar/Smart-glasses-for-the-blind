@@ -12,8 +12,17 @@ export class NeuroLensAnalyzer {
     this._startTime = Date.now();
     this._frameCount = 0;
 
-    // Distance estimation constants — calibrated for ~78° FOV webcam
-    this._focalLength = 580;  // Synced with Python config (compensates for lens variation)
+    // ── Camera intrinsics ──
+    // Focal length in pixels is a property of the lens AND the frame size:
+    // the same object at the same distance covers half as many pixels at
+    // 640x480 as it does at 1280x720. It must therefore be derived from the
+    // live resolution, never hardcoded. _updateIntrinsics() recomputes it
+    // whenever the frame width changes.
+    this._hfovDeg = 78;         // horizontal field of view of the active camera
+    this._fovRefAspect = 16 / 9; // aspect ratio at which that HFOV is specified
+    this._focalScale = 1.0;     // manual trim if distances read consistently high/low
+    this._focalLength = 790;    // px — placeholder for 720p @ 78°, recomputed per frame
+    this._intrinsicsHeight = 0;
 
     // Known real-world heights in cm
     this._knownHeights = {
@@ -28,12 +37,6 @@ export class NeuroLensAnalyzer {
       bed: 60,
       toilet: 45,
       'potted plant': 60,
-      // Vehicles
-      car: 150,
-      bus: 300,
-      truck: 250,
-      motorcycle: 110,
-      bicycle: 95,
       // Bags / luggage
       backpack: 50,
       handbag: 35,
@@ -57,22 +60,11 @@ export class NeuroLensAnalyzer {
       // Tools / hazards
       scissors: 20,
       knife: 25,
-      // Animals
-      dog: 55,
-      cat: 30,
-      horse: 160,
-      cow: 140,
-      elephant: 280,
-      // Street / outdoor
-      'fire hydrant': 60,
-      'stop sign': 150,
-      umbrella: 80,
       // Heuristic categories
       'large obstacle': 180,
       'pole/pillar': 210,
       'step down / stairs': 20,
       'floor hazard': 15,
-      'animal': 55,
       'low obstacle': 35,
       // Desktop items
       pen: 15,
@@ -100,12 +92,7 @@ export class NeuroLensAnalyzer {
       'bench':         'bench',
       'bed':           'bed',
       'toilet':        'toilet',
-      // Vehicles
-      'car':           'car',
-      'bus':           'bus',
-      'truck':         'truck',
-      'motorcycle':    'motorcycle',
-      'bicycle':       'bicycle',
+      'potted plant':  'potted plant',
       // Bags / luggage (tripping hazards)
       'backpack':      'backpack',
       'handbag':       'handbag',
@@ -124,17 +111,6 @@ export class NeuroLensAnalyzer {
       'vase':          'vase',
       'scissors':      'scissors',
       'knife':         'knife',
-      // Animals
-      'dog':           'dog',
-      'cat':           'cat',
-      'horse':         'horse',
-      'cow':           'cow',
-      'elephant':      'elephant',
-      // Outdoor
-      'fire hydrant':  'fire hydrant',
-      'stop sign':     'stop sign',
-      'umbrella':      'umbrella',
-      'potted plant':  'potted plant',
       // Clocks often misclassified as fans
       'clock':         'fan/clock',
     };
@@ -163,6 +139,18 @@ export class NeuroLensAnalyzer {
       'wall':          'wall',
     };
 
+    // Blacklist: COCO classes that should NEVER be detected or spoken
+    // (vehicles, animals, food, sports gear — irrelevant for indoor/pedestrian use)
+    this._blacklistedClasses = new Set([
+      'bicycle', 'car', 'motorcycle', 'airplane', 'bus', 'train', 'truck', 'boat',
+      'traffic light', 'fire hydrant', 'stop sign', 'parking meter',
+      'bird', 'cat', 'dog', 'horse', 'sheep', 'cow', 'elephant', 'bear', 'zebra', 'giraffe',
+      'umbrella', 'tie', 'frisbee', 'skis', 'snowboard', 'sports ball',
+      'kite', 'baseball bat', 'baseball glove', 'skateboard', 'surfboard', 'tennis racket',
+      'fork', 'spoon', 'banana', 'apple', 'sandwich', 'orange', 'broccoli', 'carrot',
+      'hot dog', 'pizza', 'donut', 'cake', 'toaster', 'sink', 'hair drier',
+    ]);
+
     // Tracking state for anti-flicker & stabilization
     this._trackedObjects = [];
     this._nextTrackId = 1;
@@ -172,6 +160,12 @@ export class NeuroLensAnalyzer {
     // Alert cooldown state
     this._alertCooldowns = {};
     this._prevZones = {}; // objectId → last zone
+
+    // Wall detection state — a featureless surface must persist across
+    // several frames before it is reported, so that motion blur, a passing
+    // shadow or one dim frame cannot raise an alert.
+    this._wallStreak = 0;
+    this._WALL_CONFIRM_FRAMES = 5;
 
     // COCO 80 class names (YOLOv8n output order)
     this._cocoClasses = [
@@ -244,6 +238,39 @@ export class NeuroLensAnalyzer {
   get isLoaded() { return this._loaded; }
 
   /**
+   * Declare the horizontal field of view of the camera currently feeding
+   * analyze(). Call this when switching cameras — a Pi camera module and a
+   * laptop webcam have very different FOVs, and using the wrong one scales
+   * every distance estimate by a constant factor.
+   * @param {number} deg horizontal FOV in degrees
+   * @param {number} [refAspect] aspect ratio the HFOV figure is quoted at (default 16:9)
+   */
+  setCameraFov(deg, refAspect) {
+    if (typeof deg !== 'number' || !(deg > 10 && deg < 180)) return;
+    this._hfovDeg = deg;
+    if (typeof refAspect === 'number' && refAspect > 0) this._fovRefAspect = refAspect;
+    this._intrinsicsHeight = 0; // force recompute on next frame
+  }
+
+  /**
+   * Derive focal length in pixels from the live frame height.
+   *
+   * Ranging divides by bounding-box *height*, so the focal length is tied to
+   * the vertical axis: that stays correct both under a pure downscale and
+   * under an aspect change where the camera crops horizontally and preserves
+   * vertical FOV. Deriving it from width instead is off by the aspect ratio
+   * in the second case.
+   */
+  _updateIntrinsics(frameHeight) {
+    if (!frameHeight || frameHeight === this._intrinsicsHeight) return;
+    const halfHfov = (this._hfovDeg * Math.PI / 180) / 2;
+    const halfVfov = Math.atan(Math.tan(halfHfov) / this._fovRefAspect);
+    this._focalLength = ((frameHeight / 2) / Math.tan(halfVfov)) * this._focalScale;
+    this._intrinsicsHeight = frameHeight;
+    console.log(`[NeuroLens] intrinsics: ${frameHeight}px tall @ ${this._hfovDeg}° HFOV → focal ${this._focalLength.toFixed(0)}px`);
+  }
+
+  /**
    * Analyze a video frame for obstacles.
    * @param {HTMLVideoElement} video
    * @param {CanvasRenderingContext2D} ctx - overlay canvas context
@@ -257,6 +284,7 @@ export class NeuroLensAnalyzer {
     }
 
     this._frameCount++;
+    this._updateIntrinsics(canvasHeight);
 
     // Run YOLOv8n inference with error handling
     let predictions;
@@ -350,6 +378,9 @@ export class NeuroLensAnalyzer {
       // a significant portion of the screen (>= 12% area), which indicates a close/cropped threat.
       const minScore = areaRatio >= 0.12 ? 0.12 : 0.25;
       if (p.score < minScore) continue;
+
+      // Skip blacklisted classes (vehicles, animals, food, etc.)
+      if (this._blacklistedClasses.has(p.class)) continue;
 
       const cX = x + w / 2;
       const cY = y + h / 2;
@@ -516,17 +547,15 @@ export class NeuroLensAnalyzer {
       const [x, y, w, h] = obj.bbox;
       const estimatedCm = this._estimateDistance(obj.class, h, canvasHeight);
 
-      // Person = informational only → INFO zone, zero danger
-      const isPerson = obj.class === 'person';
-
       // Distance gate: ignore objects > maxDistanceCm away
-      // Persons bypass the gate so they always show as INFO regardless of estimated distance
-      if (estimatedCm > maxDistanceCm && !isPerson) continue;
+      if (estimatedCm > maxDistanceCm) continue;
 
-      const zone = isPerson ? 'INFO' : this._classifyZoneDynamic(estimatedCm, h, canvasHeight, mode);
+      const zone = this._classifyZoneDynamic(
+        estimatedCm, obj.bbox, canvasHeight, mode, this._hasKnownHeight(obj.class)
+      );
       const rawDirection = this._classifyDirection(obj.centerX, canvasWidth);
       const direction = isMirrored ? (rawDirection === 'LEFT' ? 'RIGHT' : (rawDirection === 'RIGHT' ? 'LEFT' : 'CENTER')) : rawDirection;
-      const dangerScore = isPerson ? 0 : this._calculateDangerDynamic(estimatedCm, obj.centerX, canvasWidth, obj.class, mode);
+      const dangerScore = this._calculateDangerDynamic(estimatedCm, obj.centerX, canvasWidth, obj.class, mode);
 
       results.push({
         id: obj.id,
@@ -539,27 +568,45 @@ export class NeuroLensAnalyzer {
         zone,
         direction,
         dangerScore,
-        isPerson,
+        isPerson: false,
         isMoving: obj.isMoving
       });
     }
 
-    // Check for flat, featureless wall close up (only in navigation mode)
+    // Check for a flat, featureless surface ahead (only in navigation mode).
+    // Vision cannot range a textureless wall, so this is reported
+    // conservatively: it never overrides a measured detection, and it only
+    // escalates to VERY CLOSE when the ultrasonic sensor supplies a real
+    // distance to back it up.
     const isWallAhead = mode === 'navigation' && this._detectWall(video, canvasWidth, canvasHeight);
     if (isWallAhead) {
-      results.push({
-        id: 9999,
-        class: 'wall',
-        confidence: 0.98,
-        bbox: [0, 0, canvasWidth, canvasHeight],
-        centerX: canvasWidth / 2,
-        centerY: canvasHeight / 2,
-        estimatedCm: 60, // 0.6m
-        zone: 'VERY CLOSE',
-        direction: 'CENTER',
-        dangerScore: 0.98,
-        isMoving: false
-      });
+      const centreAlreadyBlocked = results.some(
+        r => r.direction === 'CENTER' && r.estimatedCm < this._NEAR_CM
+      );
+
+      if (!centreAlreadyBlocked) {
+        const sonarCm = options.ultrasonicCm;
+        const hasSonar = typeof sonarCm === 'number' && sonarCm > 0 && sonarCm <= 380;
+        // Without a sensor reading, place the wall at the near/safe boundary so
+        // it warns without outranking anything actually measured as closer.
+        const wallCm = hasSonar ? sonarCm : this._NEAR_CM - 1;
+
+        results.push({
+          id: 9999,
+          class: 'wall',
+          confidence: hasSonar ? 0.95 : 0.50,
+          bbox: [0, 0, canvasWidth, canvasHeight],
+          centerX: canvasWidth / 2,
+          centerY: canvasHeight / 2,
+          estimatedCm: wallCm,
+          zone: wallCm < this._VERY_CLOSE_CM ? 'VERY CLOSE' : 'NEAR',
+          direction: 'CENTER',
+          dangerScore: hasSonar ? 0.90 : 0.50,
+          distanceSource: hasSonar ? 'ultrasonic' : 'camera',
+          isPerson: false,
+          isMoving: false
+        });
+      }
     }
 
     // Primary sort: closest object first. Secondary: danger score.
@@ -573,8 +620,8 @@ export class NeuroLensAnalyzer {
     this._drawHUD(ctx, canvasWidth, canvasHeight, results, elapsed, isMirrored, mode);
 
     // Build final context-aware result object
-    // Pick the first non-person result as the primary threat (persons are info-only)
-    const mostDangerous = results.find(r => !r.isPerson) || null;
+    // Pick the closest / most dangerous result as the primary threat
+    const mostDangerous = results[0] || null;
     let alertZone = 'SAFE';
     let alertLabel = 'SAFE PATH';
     let cooldownActive = false;
@@ -620,7 +667,7 @@ export class NeuroLensAnalyzer {
         // Force fire — skip cooldown
         this._alertCooldowns[cooldownKey] = now;
         cooldownActive = false;
-      } else if (now - lastAlertTime < 1500) {
+      } else if (now - lastAlertTime < 4000) {
         cooldownActive = true;
       } else {
         this._alertCooldowns[cooldownKey] = now;
@@ -668,6 +715,11 @@ export class NeuroLensAnalyzer {
   //  DISTANCE ESTIMATION
   // ══════════════════════════════════════════════════════════════════════
 
+  /** True when this class has a real-world height, so pinhole ranging applies. */
+  _hasKnownHeight(className) {
+    return this._knownHeights[className] > 0;
+  }
+
   _estimateDistance(className, bboxHeight, frameHeight) {
     const knownH = this._knownHeights[className];
     if (knownH && bboxHeight > 0) {
@@ -678,17 +730,36 @@ export class NeuroLensAnalyzer {
     return Math.max(50, (1.0 - ratio) * 500);
   }
 
-  _classifyZoneDynamic(estimatedCm, bboxHeight, frameHeight, mode) {
-    const ratio = bboxHeight / frameHeight;
+  /**
+   * Classify an obstacle into a proximity zone.
+   *
+   * Metric distance is the primary signal. Apparent size (bbox height as a
+   * fraction of the frame) is only used as a fallback, because for a class
+   * with a known real-world height it disagrees badly with the geometry —
+   * an upright adult fills >60% of a 720p frame out to roughly 2.3m, which
+   * used to force VERY CLOSE and meant nothing was ever reported SAFE.
+   *
+   * The one case where the metric estimate cannot be trusted is a truncated
+   * box: when an object is clipped by the frame edge its pixel height
+   * understates its true size, so the distance is overestimated. There the
+   * apparent-size rule is re-enabled as an escalation.
+   */
+  _classifyZoneDynamic(estimatedCm, bbox, frameHeight, mode, hasKnownHeight = false) {
+    const [, y, , h] = bbox;
     const veryCloseCm = mode === 'desktop' ? 30 : this._VERY_CLOSE_CM;
     const nearCm = mode === 'desktop' ? 60 : this._NEAR_CM;
     const veryCloseRatio = mode === 'desktop' ? 0.70 : this._VERY_CLOSE_RATIO;
     const nearRatio = mode === 'desktop' ? 0.40 : this._NEAR_RATIO;
 
-    if (estimatedCm < veryCloseCm || ratio > veryCloseRatio)
-      return 'VERY CLOSE';
-    if (estimatedCm < nearCm || ratio > nearRatio)
-      return 'NEAR';
+    const ratio = h / frameHeight;
+    const EDGE_PX = 4;
+    const isTruncated = y <= EDGE_PX || (y + h) >= frameHeight - EDGE_PX;
+    const useApparentSize = !hasKnownHeight || isTruncated;
+
+    if (estimatedCm < veryCloseCm) return 'VERY CLOSE';
+    if (useApparentSize && ratio > veryCloseRatio) return 'VERY CLOSE';
+    if (estimatedCm < nearCm) return 'NEAR';
+    if (useApparentSize && ratio > nearRatio) return 'NEAR';
     return 'SAFE';
   }
 
@@ -1104,7 +1175,7 @@ export class NeuroLensAnalyzer {
       label = this._buildAlertLabel(mostDangerous, {LEFT: null, CENTER: null, RIGHT: null}, frameWidth);
 
       // Map label to appropriate icon
-      if (label.includes('STOP') || label.includes('BLOCKED') || label.includes('WALL')) {
+      if (label.includes('STOP') || label.includes('BLOCKED')) {
         icon = '🛑';
       } else if (label.includes('CAUTION') || label.includes('MOVING')) {
         icon = '⚠';
@@ -1269,64 +1340,93 @@ export class NeuroLensAnalyzer {
     ctx.restore();
   }
 
+  /**
+   * Detect a flat, featureless surface filling the walkable part of the view.
+   *
+   * This is a weak signal and is treated as such. Three guards keep it from
+   * fabricating alerts:
+   *  1. Only the lower-centre of the frame is sampled. Ceilings, skies and
+   *     blank upper walls are legitimately flat and are not obstacles.
+   *  2. Uniformity is measured as the *fraction* of near-identical neighbour
+   *     pairs, not the mean gradient, so a single strong edge in an otherwise
+   *     blank view still counts as texture.
+   *  3. The condition must hold for _WALL_CONFIRM_FRAMES consecutive frames,
+   *     so motion blur, a passing shadow or one dim frame cannot trigger it.
+   *
+   * Note that a camera fundamentally cannot range a textureless surface — a
+   * blank wall at 0.3m and one at 5m look identical. The caller must therefore
+   * treat a true return as "something featureless ahead, slow down", and rely
+   * on the ultrasonic sensor for an actual distance. See analyze().
+   */
   _detectWall(video, width, height) {
     try {
-      if (!video || video.readyState < 2) return false;
+      if (!video) { this._wallStreak = 0; return false; }
+      if (video.readyState !== undefined && video.readyState < 2) {
+        this._wallStreak = 0;
+        return false;
+      }
 
-      // Get offscreen context
+      const S = 64;
       if (!this._offscreenCanvas) {
         this._offscreenCanvas = document.createElement('canvas');
-        this._offscreenCanvas.width = 64;
-        this._offscreenCanvas.height = 64;
+        this._offscreenCanvas.width = S;
+        this._offscreenCanvas.height = S;
         this._offscreenCtx = this._offscreenCanvas.getContext('2d', { willReadFrequently: true });
       }
 
-      this._offscreenCtx.drawImage(video, 0, 0, 64, 64);
-      const imgData = this._offscreenCtx.getImageData(0, 0, 64, 64);
-      const data = imgData.data;
+      // Sample the centre 50% horizontally, and 25%–90% vertically: the band
+      // you would actually walk into, excluding ceiling and immediate floor.
+      const sx = width * 0.25, sw = width * 0.50;
+      const sy = height * 0.25, sh = height * 0.65;
+      this._offscreenCtx.drawImage(video, sx, sy, sw, sh, 0, 0, S, S);
+      const data = this._offscreenCtx.getImageData(0, 0, S, S).data;
 
-      let totalLuminance = 0;
-      const pixelCount = 64 * 64;
+      const pixelCount = S * S;
       const luminance = new Float32Array(pixelCount);
+      let totalLuminance = 0;
 
       for (let i = 0; i < pixelCount; i++) {
-        const r = data[i * 4];
-        const g = data[i * 4 + 1];
-        const b = data[i * 4 + 2];
-        const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+        const lum = 0.299 * data[i * 4] + 0.587 * data[i * 4 + 1] + 0.114 * data[i * 4 + 2];
         luminance[i] = lum;
         totalLuminance += lum;
       }
 
       const avgLuminance = totalLuminance / pixelCount;
 
-      // If it's too dark (pitch black / camera covered), don't trigger wall warning
-      if (avgLuminance < 22) return false;
+      // A pitch-black (covered lens) or blown-out frame is uniform for reasons
+      // that have nothing to do with an obstacle.
+      if (avgLuminance < 22 || avgLuminance > 245) {
+        this._wallStreak = 0;
+        return false;
+      }
 
-      // Calculate horizontal and vertical absolute gradients
-      let totalDiff = 0;
-      let count = 0;
+      // Fraction of neighbouring pixel pairs that are essentially identical.
+      const FLAT_PAIR_DIFF = 3.0;
+      let flatPairs = 0;
+      let pairs = 0;
 
-      for (let y = 0; y < 64; y++) {
-        for (let x = 0; x < 64; x++) {
-          const idx = y * 64 + x;
-          if (x < 63) {
-            totalDiff += Math.abs(luminance[idx] - luminance[idx + 1]);
-            count++;
+      for (let y = 0; y < S; y++) {
+        for (let x = 0; x < S; x++) {
+          const idx = y * S + x;
+          if (x < S - 1) {
+            if (Math.abs(luminance[idx] - luminance[idx + 1]) < FLAT_PAIR_DIFF) flatPairs++;
+            pairs++;
           }
-          if (y < 63) {
-            totalDiff += Math.abs(luminance[idx] - luminance[idx + 64]);
-            count++;
+          if (y < S - 1) {
+            if (Math.abs(luminance[idx] - luminance[idx + S]) < FLAT_PAIR_DIFF) flatPairs++;
+            pairs++;
           }
         }
       }
 
-      const avgGrad = totalDiff / count;
+      const flatFraction = flatPairs / pairs;
+      const isUniform = flatFraction > 0.985;
 
-      // If the scene is extremely uniform (low texture variation), it's a flat wall close up
-      return avgGrad < 2.0;
+      this._wallStreak = isUniform ? this._wallStreak + 1 : 0;
+      return this._wallStreak >= this._WALL_CONFIRM_FRAMES;
     } catch (e) {
       console.warn("[NeuroLens] Wall detection error:", e);
+      this._wallStreak = 0;
       return false;
     }
   }
@@ -1342,7 +1442,13 @@ export class NeuroLensAnalyzer {
     const name = obj.class.toUpperCase();
 
     // Special cases first
-    if (obj.class === 'wall') return 'DANGER: WALL AHEAD — STOP';
+    // Only claim STOP when a sensor actually ranged the surface; a camera
+    // alone cannot tell a blank wall at 0.3m from one at 5m.
+    if (obj.class === 'wall') {
+      return obj.zone === 'VERY CLOSE'
+        ? 'DANGER: WALL AHEAD — STOP'
+        : 'WALL AHEAD — SLOW';
+    }
     if (obj.class === 'step down / stairs') return 'STEP DOWN AHEAD — SLOW';
     if (obj.isPerson) return 'PERSON AHEAD — SLOW DOWN';
     if (obj.isMoving) return `CAUTION — ${name} MOVING`;

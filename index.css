@@ -214,7 +214,10 @@ video, canvas {
 }
 
 video {
-  /* No mirroring for outward facing cameras */
+  /* Mirroring is set per-camera from JS (applyMirrorStyles in js/app.js):
+     the front-facing laptop webcam is mirrored, the outward-facing Pi camera
+     is not. Do not set a transform here — the overlay canvas must stay
+     unmirrored so its text labels remain readable. */
 }
 
 .scan-line {

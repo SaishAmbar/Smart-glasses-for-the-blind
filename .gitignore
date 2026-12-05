@@ -6,9 +6,12 @@ __pycache__/
 *.pyc
 *.pyo
 
-# Model weights (large binary files)
+# Model weights & local caches
 *.pt
 *.onnx
+.cache/
+server/audio/earcons/
+pi_node/earcons_cache/
 
 # OS junk
 .DS_Store

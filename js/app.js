@@ -43,6 +43,14 @@ const DOM = {
 // ── Pi Camera Config ──
 const PI_STREAM_URL = 'http://10.18.99.112:5001/stream';
 
+// Horizontal field of view of each camera, in degrees. Distance estimation
+// derives focal length from these, so an inaccurate value scales every
+// reported distance by a constant factor. Measure per device if possible:
+// place an object of known width W at a known distance D filling fraction f
+// of the frame width, then HFOV = 2 * atan(W / (2 * D * f)).
+const LAPTOP_CAM_HFOV_DEG = 78;
+const PI_CAM_HFOV_DEG = 78;   // TODO: set to your Pi module's spec (v2 ≈ 62°, Camera Module 3 Wide ≈ 102°)
+
 // ── Ultrasonic Client ──
 class UltrasonicClient {
   constructor(host = 'raspberrypi.local', port = 8765) {
@@ -154,6 +162,21 @@ function stopCurrentStream() {
   piFrameCtx = null;
 }
 
+// The laptop webcam faces the user, so its raw image is laterally inverted
+// relative to them: an object on their right lands on the left of the frame.
+// Mirror the video element so the preview reads naturally, and let the
+// analyzer mirror box coordinates to match (isMirrored in detectLoop).
+//
+// The overlay canvas must NOT be CSS-mirrored — it carries text labels, which
+// would come out backwards. That is why the analyzer flips box coordinates in
+// JS instead. Mirror exactly one of the two, never both.
+//
+// The Pi camera faces outward and needs no inversion at all.
+function applyMirrorStyles() {
+  DOM.webcam.style.transform = usePiCamera ? 'scaleX(1)' : 'scaleX(-1)';
+  DOM.canvas.style.transform = 'scaleX(1)';
+}
+
 async function handleCameraSwitch(targetIsPi) {
   if (usePiCamera === targetIsPi) return;
   usePiCamera = targetIsPi;
@@ -162,15 +185,15 @@ async function handleCameraSwitch(targetIsPi) {
   if (usePiCamera) {
     DOM.btnPiCam.classList.add('active');
     DOM.btnLaptopCam.classList.remove('active');
-    DOM.webcam.style.transform = 'scaleX(1)';
-    DOM.canvas.style.transform = 'scaleX(1)';
   } else {
     DOM.btnLaptopCam.classList.add('active');
     DOM.btnPiCam.classList.remove('active');
-    DOM.webcam.style.transform = 'scaleX(1)';
-    DOM.canvas.style.transform = 'scaleX(1)';
   }
-  
+  applyMirrorStyles();
+
+
+  neurolensAnalyzer.setCameraFov(usePiCamera ? PI_CAM_HFOV_DEG : LAPTOP_CAM_HFOV_DEG);
+
   try {
     stopCurrentStream();
     if (usePiCamera) {
@@ -211,6 +234,9 @@ DOM.startBtn.addEventListener('click', async () => {
 });
 
 async function startCamera() {
+  neurolensAnalyzer.setCameraFov(usePiCamera ? PI_CAM_HFOV_DEG : LAPTOP_CAM_HFOV_DEG);
+  applyMirrorStyles();
+
   if (usePiCamera) {
     await startPiCameraStream();
   } else {
@@ -368,12 +394,15 @@ function updateUI(result) {
     // Audio
     if (window.nlAudioEnabled && !result.cooldownActive && 'speechSynthesis' in window) {
       if (result.alertZone === 'VERY CLOSE' || result.alertZone === 'NEAR') {
-        window.speechSynthesis.cancel(); // clear queue before speaking
-        const msg = new SpeechSynthesisUtterance(result.alertLabel);
-        msg.rate = 1.5; // faster for real-time navigation
-        msg.pitch = result.alertZone === 'VERY CLOSE' ? 1.5 : 1.0;
-        msg.volume = 1.0;
-        window.speechSynthesis.speak(msg);
+        // Don't queue new speech if one is already playing
+        if (!window.speechSynthesis.speaking) {
+          window.speechSynthesis.cancel(); // clear any stale queue
+          const msg = new SpeechSynthesisUtterance(result.alertLabel);
+          msg.rate = 1.0; // natural pace — was 1.5 which felt too rapid
+          msg.pitch = result.alertZone === 'VERY CLOSE' ? 1.5 : 1.0;
+          msg.volume = 1.0;
+          window.speechSynthesis.speak(msg);
+        }
       }
     }
   } else {

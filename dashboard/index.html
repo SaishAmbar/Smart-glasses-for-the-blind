@@ -1,0 +1,164 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Smart Glasses v2 — Context-Aware Safety HUD</title>
+  <link rel="stylesheet" href="/static/styles.css">
+  <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@400;500;600;700&family=JetBrains+Mono:wght@400;600;700&display=swap" rel="stylesheet">
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar panel">
+      <div class="brand">
+        <div class="pulse-dot" id="connDot"></div>
+        <div>
+          <h1>Smart Glasses <span>v2</span></h1>
+          <p class="subtitle" id="backendMeta">Connecting to inference server...</p>
+        </div>
+      </div>
+
+      <div class="top-controls">
+        <div class="pill context-pill ctx-home" id="contextPill">HOME / INDOOR</div>
+        <div class="pill sensor-pill offline" id="surfacePill">Surface: --</div>
+        <div class="pill sensor-pill offline" id="piPill">Pi Offline</div>
+        <div class="pill sensor-pill offline" id="sonarPill">Sonar --</div>
+      </div>
+    </header>
+
+    <main class="grid-layout">
+      <!-- Live Annotated Vision Stream -->
+      <section class="panel vision-panel">
+        <div class="video-stage">
+          <img id="liveFrame" alt="Live Smart Glasses Feed" />
+          <div id="waitingBanner" class="waiting-banner">
+            <div class="spinner"></div>
+            <p>Waiting for video frames...</p>
+            <span>Switch to Laptop Webcam or connect Raspberry Pi Zero 2 W on /ws/pi</span>
+          </div>
+          <div class="hud-chips">
+            <span class="chip mono" id="fpsChip">0 FPS</span>
+            <span class="chip mono" id="detectChip">DET -- ms</span>
+            <span class="chip mono" id="totalChip">TOT -- ms</span>
+            <span class="chip mono" id="e2eChip">E2E -- ms</span>
+          </div>
+        </div>
+
+        <!-- 5-Sector Walkable Corridor Bar -->
+        <div class="corridor-bar">
+          <div class="corridor-header">
+            <span>Walkable Corridor Clearances</span>
+            <span class="corridor-rec" id="corridorRec">PATH: CENTER</span>
+          </div>
+          <div class="sectors" id="sectorGrid">
+            <div class="sector" data-idx="0"><label>FAR LEFT</label><strong class="mono">--</strong></div>
+            <div class="sector" data-idx="1"><label>LEFT</label><strong class="mono">--</strong></div>
+            <div class="sector" data-idx="2"><label>CENTER</label><strong class="mono">--</strong></div>
+            <div class="sector" data-idx="3"><label>RIGHT</label><strong class="mono">--</strong></div>
+            <div class="sector" data-idx="4"><label>FAR RIGHT</label><strong class="mono">--</strong></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Right Tactical Sidebar -->
+      <aside class="sidebar">
+        <!-- Primary Threat & Guidance Card -->
+        <section class="panel threat-panel">
+          <div class="panel-title">
+            <h3>Primary Threat</h3>
+            <span class="zone-badge safe" id="zoneBadge">SAFE</span>
+          </div>
+
+          <div id="guidanceBanner" class="guidance-banner safe">Path clear — walk straight</div>
+
+          <div id="threatDetails" class="metrics-grid hidden">
+            <div class="metric-box">
+              <span>OBJECT</span>
+              <strong id="tObject">--</strong>
+            </div>
+            <div class="metric-box">
+              <span>DISTANCE</span>
+              <strong class="mono" id="tDistance">--</strong>
+            </div>
+            <div class="metric-box">
+              <span>TTC</span>
+              <strong class="mono" id="tTtc">--</strong>
+            </div>
+            <div class="metric-box">
+              <span>DIRECTION</span>
+              <strong id="tDir">--</strong>
+            </div>
+          </div>
+        </section>
+
+        <!-- Active Threats List -->
+        <section class="panel list-panel">
+          <div class="panel-title">
+            <h3>Tracked Threats</h3>
+            <span class="count-badge mono" id="threatCount">0</span>
+          </div>
+          <div id="threatList" class="threat-list">
+            <div class="empty-msg">No hazards in active safety zone</div>
+          </div>
+        </section>
+
+        <!-- Controls & Calibration Panel -->
+        <section class="panel controls-panel">
+          <div class="panel-title">
+            <h3>Controls & Calibration</h3>
+          </div>
+
+          <div class="ctrl-row">
+            <label>Input Source</label>
+            <div class="seg-group">
+              <button id="btnWebcam" class="seg-btn active">Laptop Cam</button>
+              <button id="btnPi" class="seg-btn">Pi Glasses</button>
+            </div>
+          </div>
+
+          <div class="ctrl-row">
+            <label for="selCamera">Camera Lens</label>
+            <select id="selCamera">
+              <option value="pi_cam3_standard">Pi Cam 3 Standard (66°)</option>
+              <option value="pi_cam3_wide">Pi Cam 3 Wide (102°)</option>
+              <option value="laptop_webcam" selected>Laptop Webcam (78°)</option>
+            </select>
+          </div>
+
+          <div class="ctrl-row">
+            <label for="selContext">Environment</label>
+            <select id="selContext">
+              <option value="AUTO" selected>Auto (Home ↔ Road)</option>
+              <option value="INDOOR_HOME">Force Home / Indoor</option>
+              <option value="INDOOR_PUBLIC">Force Indoor Corridor</option>
+              <option value="OUTDOOR_WALKWAY">Force Outdoor Sidewalk</option>
+              <option value="ROAD_TRAFFIC">Force Road / Traffic</option>
+            </select>
+          </div>
+
+          <div class="ctrl-row">
+            <label for="chkAudio">Headphone Spatial Audio</label>
+            <input type="checkbox" id="chkAudio" checked>
+          </div>
+
+          <div class="ctrl-row">
+            <label for="selOverlay">AI Visual Overlay</label>
+            <select id="selOverlay">
+              <option value="none" selected>None (Clean Feed)</option>
+              <option value="segmentation">Footpath / Road / Structure Map</option>
+              <option value="depth">Depth Heatmap</option>
+            </select>
+          </div>
+
+          <div class="ctrl-row">
+            <label for="rngSonar">Sim Sonar (<span id="simSonarVal">Off</span>)</label>
+            <input type="range" id="rngSonar" min="0" max="250" step="5" value="0">
+          </div>
+        </section>
+      </aside>
+    </main>
+  </div>
+
+  <script type="module" src="/static/dashboard.js"></script>
+</body>
+</html>
