@@ -1,0 +1,158 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Blind Glasses — Obstacle Detection</title>
+  <link rel="stylesheet" href="index.css">
+  <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;700&display=swap" rel="stylesheet">
+</head>
+<body>
+
+  <!-- Ambient Background -->
+  <div class="ambient-bg">
+    <div class="glow-orb orb-1"></div>
+    <div class="glow-orb orb-2"></div>
+  </div>
+
+  <!-- Main Application Container -->
+  <div class="app-container">
+    
+    <!-- Header -->
+    <header class="glass-panel main-header">
+      <div class="logo">
+        <div class="logo-icon">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 2a10 10 0 1 0 0 20 10 10 0 1 0 0-20z"/>
+            <circle cx="12" cy="12" r="3"/>
+            <path d="M12 2v4M12 18v4M2 12h4M18 12h4"/>
+          </svg>
+        </div>
+        <h1>Blind <span>Glasses</span></h1>
+      </div>
+
+      <div class="header-controls">
+        <div class="toggle-group">
+          <button id="btnLaptopCam" class="glass-btn active">Laptop Cam</button>
+          <button id="btnPiCam" class="glass-btn">Pi Camera</button>
+        </div>
+        
+        <div class="sensor-status" id="sensorStatusPill">
+          <div class="status-indicator offline"></div>
+          <span>Sensor Offline</span>
+        </div>
+      </div>
+    </header>
+
+    <!-- Main Content -->
+    <main class="main-layout">
+      
+      <!-- Video / HUD Area -->
+      <section class="vision-section glass-panel">
+        <div class="video-wrapper">
+          <video id="webcam" autoplay playsinline muted></video>
+          <canvas id="overlayCanvas"></canvas>
+          <div id="scanLine" class="scan-line"></div>
+          
+          <!-- Overlays -->
+          <div id="loadingOverlay" class="glass-overlay">
+            <div class="spinner"></div>
+            <p>Initializing AI Core...</p>
+          </div>
+
+          <div id="permissionScreen" class="glass-overlay">
+            <div class="permission-card">
+              <svg viewBox="0 0 24 24" width="48" height="48" stroke="currentColor" stroke-width="1.5" fill="none">
+                <path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"></path>
+                <circle cx="12" cy="13" r="4"></circle>
+              </svg>
+              <h2>Camera Access</h2>
+              <p>Blind Glasses requires camera access to analyze your environment.</p>
+              <button id="startBtn" class="primary-btn">Enable Camera</button>
+              <div id="errorMsg" class="error-msg"></div>
+            </div>
+          </div>
+
+          <div class="hud-stats">
+            <span id="resolution">1280×720</span>
+            <span class="divider">|</span>
+            <span id="fpsCounter" class="mono">0 FPS</span>
+          </div>
+        </div>
+      </section>
+
+      <!-- Sidebar -->
+      <aside class="sidebar">
+        
+        <!-- Threat Card -->
+        <div class="glass-panel threat-panel">
+          <div class="panel-header">
+            <h3>Primary Threat</h3>
+            <div id="nlAlertZone" class="alert-badge safe">SAFE</div>
+          </div>
+          
+          <div id="nlThreatCard" class="threat-card hidden">
+            <h2 id="nlThreatName" class="threat-name">--</h2>
+            
+            <div class="threat-metrics">
+              <div class="metric">
+                <span class="label">DISTANCE</span>
+                <span id="nlThreatDist" class="value mono">--</span>
+              </div>
+              <div class="metric">
+                <span class="label">DIRECTION</span>
+                <span id="nlThreatDir" class="value mono">--</span>
+              </div>
+              <div class="metric">
+                <span class="label">DANGER</span>
+                <span id="nlThreatDanger" class="value mono">--</span>
+              </div>
+            </div>
+          </div>
+          
+          <div id="nlSafeCard" class="safe-card">
+            <svg viewBox="0 0 24 24" width="48" height="48" stroke="currentColor" stroke-width="1" fill="none">
+              <path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"></path>
+              <polyline points="22 4 12 14.01 9 11.01"></polyline>
+            </svg>
+            <p id="nlAlertLabel">PATH CLEAR</p>
+            <span id="nlAlertSub">No obstacles detected</span>
+          </div>
+        </div>
+
+        <!-- Detections List -->
+        <div class="glass-panel list-panel">
+          <div class="panel-header">
+            <h3>Active Objects</h3>
+            <span id="nlDetectionCount" class="count-badge">0</span>
+          </div>
+          <div id="nlDetectionsList" class="detections-list">
+            <!-- Items injected by JS -->
+            <div class="empty-state">No objects in view</div>
+          </div>
+        </div>
+
+        <!-- Settings / Info -->
+        <div class="glass-panel settings-panel">
+          <div class="setting-row">
+            <span>Audio Alerts</span>
+            <label class="switch">
+              <input type="checkbox" id="nlAudioToggleInput">
+              <span class="slider round"></span>
+            </label>
+          </div>
+          <div class="setting-row" style="display: none;">
+            <span>Mode</span>
+            <select id="nlModeSelect" class="glass-select">
+              <option value="navigation">🚶 Navigation</option>
+            </select>
+          </div>
+        </div>
+
+      </aside>
+    </main>
+  </div>
+
+  <script type="module" src="js/app.js"></script>
+</body>
+</html>

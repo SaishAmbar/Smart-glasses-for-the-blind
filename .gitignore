@@ -1,0 +1,20 @@
+# Python virtual environments
+tfjs_env/
+venv/
+env/
+__pycache__/
+*.pyc
+*.pyo
+
+# Model weights (large binary files)
+*.pt
+*.onnx
+
+# OS junk
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# IDE
+.vscode/
+.idea/
